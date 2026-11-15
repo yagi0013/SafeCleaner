@@ -67,6 +67,12 @@ class CleanerAccessibilityService : AccessibilityService() {
         AppLog.w("accessibility=INTERRUPTED")
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (connectedService.value === this) connectedService.value = null
+        AppLog.w("accessibility=UNBOUND")
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (connectedService.value === this) connectedService.value = null
         super.onDestroy()

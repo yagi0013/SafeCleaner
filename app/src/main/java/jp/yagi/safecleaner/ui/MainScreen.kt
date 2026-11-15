@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.yagi.safecleaner.SafeCleanerApp
 import jp.yagi.safecleaner.accessibility.AccessibilityStatus
+import jp.yagi.safecleaner.accessibility.CleanerAccessibilityService
 import jp.yagi.safecleaner.model.CleanerMode
 import jp.yagi.safecleaner.model.CleanerUiState
 import jp.yagi.safecleaner.model.OperationStage
@@ -62,13 +64,15 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var accessibilityEnabled by remember { mutableStateOf(AccessibilityStatus.isEnabled(context)) }
+    var accessibilityConfigured by remember { mutableStateOf(AccessibilityStatus.isEnabled(context)) }
+    val accessibilityService by CleanerAccessibilityService.connectedService.collectAsState()
+    val accessibilityConnected = accessibilityConfigured && accessibilityService != null
     var usageAccessEnabled by remember { mutableStateOf(app.cacheStatsRepository.hasUsageAccess()) }
     var ram by remember { mutableStateOf(app.memoryRepository.snapshot()) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                accessibilityEnabled = AccessibilityStatus.isEnabled(context)
+                accessibilityConfigured = AccessibilityStatus.isEnabled(context)
                 usageAccessEnabled = app.cacheStatsRepository.hasUsageAccess()
                 ram = app.memoryRepository.snapshot()
             }
@@ -122,12 +126,22 @@ fun MainScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Security, null)
                         Text(
-                            if (accessibilityEnabled) " 操作サービス：有効" else " 操作サービス：無効",
+                            when {
+                                accessibilityConnected -> " 操作サービス：接続中"
+                                accessibilityConfigured -> " 操作サービス：接続切れ"
+                                else -> " 操作サービス：無効"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
-                    if (!accessibilityEnabled) {
-                        Text("Androidの設定画面でキャッシュ削除と強制停止を自動操作するために必要です。")
+                    if (!accessibilityConnected) {
+                        Text(
+                            if (accessibilityConfigured) {
+                                "設定は有効ですがサービスへ接続できません。ユーザー補助設定で一度OFFにしてからONにしてください。"
+                            } else {
+                                "Androidの設定画面でキャッシュ削除と強制停止を自動操作するために必要です。"
+                            },
+                        )
                         Button(onClick = onOpenAccessibility, Modifier.fillMaxWidth()) {
                             Text("ユーザー補助設定を開く")
                         }
@@ -151,7 +165,7 @@ fun MainScreen(
             } else {
                 Button(
                     onClick = { requestNotificationIfNeeded(context, onRequestNotifications); app.cleanerController.start(CleanerMode.CLEAN_ALL) },
-                    enabled = accessibilityEnabled,
+                    enabled = accessibilityConnected,
                     modifier = Modifier.fillMaxWidth().height(58.dp),
                 ) {
                     Icon(Icons.Outlined.CleaningServices, null)
@@ -160,12 +174,12 @@ fun MainScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilledTonalButton(
                         onClick = { requestNotificationIfNeeded(context, onRequestNotifications); app.cleanerController.start(CleanerMode.FORCE_STOP_ONLY) },
-                        enabled = accessibilityEnabled,
+                        enabled = accessibilityConnected,
                         modifier = Modifier.weight(1f).height(54.dp),
                     ) { Icon(Icons.Outlined.AutoDelete, null); Text("　一括終了") }
                     FilledTonalButton(
                         onClick = { requestNotificationIfNeeded(context, onRequestNotifications); app.cleanerController.start(CleanerMode.CLEAR_CACHE_ONLY) },
-                        enabled = accessibilityEnabled,
+                        enabled = accessibilityConnected,
                         modifier = Modifier.weight(1f).height(54.dp),
                     ) { Icon(Icons.Outlined.DeleteSweep, null); Text("　キャッシュ") }
                 }

@@ -12,4 +12,8 @@ object AccessibilityStatus {
         return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .any { ComponentName.unflattenFromString(it.id) == expected }
     }
+
+    /** OEM firmware can retain the enabled setting after killing the bound service. */
+    fun isOperational(context: Context): Boolean =
+        isEnabled(context) && CleanerAccessibilityService.connectedService.value != null
 }

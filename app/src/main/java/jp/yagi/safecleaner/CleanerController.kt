@@ -21,9 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 class CleanerController(
     private val context: Context,
@@ -47,7 +45,7 @@ class CleanerController(
     fun refreshAccessibilityState() {
         if (mutableState.value.isRunning) return
         mutableState.value = mutableState.value.copy(
-            status = if (AccessibilityStatus.isEnabled(context)) CleanerStatus.READY
+            status = if (AccessibilityStatus.isOperational(context)) CleanerStatus.READY
             else CleanerStatus.ACCESSIBILITY_DISABLED,
         )
     }
@@ -59,6 +57,13 @@ class CleanerController(
             mutableState.value = mutableState.value.copy(
                 status = CleanerStatus.ACCESSIBILITY_DISABLED,
                 message = "ユーザー補助サービスを有効にしてください",
+            )
+            return false
+        }
+        if (CleanerAccessibilityService.connectedService.value == null) {
+            mutableState.value = mutableState.value.copy(
+                status = CleanerStatus.ERROR,
+                message = "操作サービスの設定は有効ですが、実際には接続されていません。ユーザー補助設定で一度OFFにしてからONにしてください",
             )
             return false
         }
@@ -79,6 +84,14 @@ class CleanerController(
 
     private suspend fun prepareAndRun(mode: CleanerMode) {
         try {
+            val service = CleanerAccessibilityService.connectedService.value
+            if (service == null) {
+                mutableState.value = mutableState.value.copy(
+                    status = CleanerStatus.ERROR,
+                    message = "操作サービスとの接続が切れました。ユーザー補助設定で一度OFFにしてからONにしてください",
+                )
+                return
+            }
             val allApps = appRepository.getUserInstalledApps()
             val basePlan = exclusionRepository.buildTargetPlan(allApps).let { plan ->
                 // Freeze package membership once per run. Do not rebuild this plan from changed
@@ -96,16 +109,6 @@ class CleanerController(
                 basePlan
             }
             val ramBefore = memoryRepository.snapshot().availableBytes
-            val service = withTimeoutOrNull(4_000) {
-                CleanerAccessibilityService.connectedService.first { it != null }
-            }
-            if (service == null) {
-                mutableState.value = mutableState.value.copy(
-                    status = CleanerStatus.ERROR,
-                    message = "ユーザー補助サービスへ接続できませんでした",
-                )
-                return
-            }
             if (plan.targets.isEmpty()) {
                 finishEmpty(mode, plan.automaticExcludedCount, plan.userExcludedCount, ramBefore)
                 return
