@@ -21,21 +21,27 @@ class ForceStopHandler(
         AppLog.i("package=$packageName operation=force_stop stage=precheck stopped=$alreadyStopped")
         if (alreadyStopped) return skipped(packageName, "強制停止：停止済みを確認しました", "precheck")
         val diagnostics = ButtonDiagnostics(packageName, "force_stop")
+        val candidateStartedAt = android.os.SystemClock.uptimeMillis()
         val candidate = service.awaitRoot(5_000) { root ->
-            diagnostics.enabledCandidate(navigator.isTargetAppInfo(root), navigator.findForceStop(root))
+            val snapshot = navigator.scanAppInfo(root)
+            diagnostics.enabledCandidate(snapshot.matchesTarget, snapshot.forceStop)
         } ?: return skipped(
             packageName, buttonUnavailableReason("強制停止", diagnostics.state),
         )
         val button = NodeFinder.clickable(candidate) ?: return skipped(packageName, "強制停止：検出後、クリック可能なノードを確認できません")
         if (!button.isEnabled) return skipped(packageName, "強制停止：検出後、ボタンが無効になりました")
 
-        AppLog.d("package=$packageName button=force_stop id=${candidate.viewIdResourceName} text=${candidate.text}")
+        AppLog.i("package=$packageName operation=force_stop stage=button_ready elapsed_ms=${android.os.SystemClock.uptimeMillis() - candidateStartedAt} id=${candidate.viewIdResourceName} text=${candidate.text}")
         val clickEventVersion = service.settingsEventVersion
-        val clicked = service.awaitRoot(2_000) { root ->
-            val freshButton = navigator.findForceStop(root)?.let(NodeFinder::clickable)
-                ?.takeIf { it.isEnabled } ?: return@awaitRoot null
-            true.takeIf { freshButton.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-        } == true
+        // The candidate was verified against the target page in the scan that just returned,
+        // so click it now instead of paying for another full hierarchy scan first. Only if
+        // that click is refused do we re-resolve, in case Settings replaced the node.
+        val clicked = button.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+            service.awaitRoot(2_000) { root ->
+                val freshButton = navigator.scanAppInfo(root).forceStop?.let(NodeFinder::clickable)
+                    ?.takeIf { it.isEnabled } ?: return@awaitRoot null
+                true.takeIf { freshButton.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+            } == true
         AppLog.i("package=$packageName operation=force_stop stage=click accepted=$clicked")
         if (!clicked) {
             return recordStep(packageName, "force_stop", "click", StepResult(StepStatus.FAILED, "強制停止：クリック受付を確認できません"))
@@ -87,8 +93,9 @@ class ForceStopHandler(
         root: AccessibilityNodeInfo?,
         clickEventVersion: Long,
     ): Boolean {
-        val targetAppInfo = navigator.isTargetAppInfo(root)
-        val buttonDisabled = targetAppInfo && navigator.findForceStop(root)
+        val snapshot = navigator.scanAppInfo(root)
+        val targetAppInfo = snapshot.matchesTarget
+        val buttonDisabled = targetAppInfo && snapshot.forceStop
             ?.let(NodeFinder::clickable)?.isEnabled == false
         val verifiedByUi = forceStopVerified(
             packageStopped = false,

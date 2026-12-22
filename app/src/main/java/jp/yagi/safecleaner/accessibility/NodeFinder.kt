@@ -36,7 +36,7 @@ internal object NodeFinder {
     fun firstScrollable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
         walk(root).firstOrNull { it.isVisibleToUser && it.isScrollable }
 
-    private fun walk(root: AccessibilityNodeInfo?): Sequence<AccessibilityNodeInfo> = sequence {
+    internal fun walk(root: AccessibilityNodeInfo?): Sequence<AccessibilityNodeInfo> = sequence {
         if (root == null) return@sequence
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)

@@ -41,15 +41,17 @@ class SettingsNavigator(
         var trusted = false
         var identity = false
         var controls = false
+        val startedAt = android.os.SystemClock.uptimeMillis()
         AppLog.i("package=$targetPackage operation=navigation stage=app_info_wait status=START")
         val ready = service.awaitRoot(timeoutMs) { root ->
             fresh = hasFreshSettingsEvent()
-            trusted = isSettingsRoot(root)
-            identity = trusted && matchesTarget(root)
-            controls = (findForceStop(root) != null ||
-                findStorage(root)?.let(NodeFinder::clickable) != null) &&
-                NodeFinder.findByResourceSuffix(root, resolver.clearCacheResourceSuffixes) == null &&
-                NodeFinder.findByExactLabel(root, resolver.clearCacheLabels) == null
+            // One hierarchy walk per poll. The previous implementation re-walked the whole
+            // Settings tree for identity, force-stop, storage and clear-cache absence checks,
+            // which made the visible force-stop button wait behind repeated scans on ColorOS.
+            val snapshot = scanAppInfo(root)
+            trusted = snapshot.trustedRoot
+            identity = snapshot.matchesTarget
+            controls = snapshot.hasAppInfoControls
             appInfoReady(
                 freshSettingsEvent = fresh,
                 trustedRoot = trusted,
@@ -64,24 +66,86 @@ class SettingsNavigator(
             !identity -> "アプリ情報画面：対象アプリの一致を確認できません"
             else -> "アプリ情報画面：対象アプリは一致しましたが、操作項目を確認できません"
         }
-        AppLog.i("package=$targetPackage operation=navigation stage=app_info_wait confirmed=$ready fresh_event=$fresh trusted_root=$trusted target_match=$identity controls=$controls reason=${lastAppInfoFailureReason.ifEmpty { "none" }}")
+        AppLog.i("package=$targetPackage operation=navigation stage=app_info_wait confirmed=$ready elapsed_ms=${android.os.SystemClock.uptimeMillis() - startedAt} fresh_event=$fresh trusted_root=$trusted target_match=$identity controls=$controls reason=${lastAppInfoFailureReason.ifEmpty { "none" }}")
         return ready
     }
 
     fun markNavigation() { navigationEventVersion = service.settingsEventVersion }
     fun hasFreshSettingsEvent(): Boolean = service.settingsEventVersion > navigationEventVersion
 
-    /** Package text, or a unique installed-app label, must identify the requested app. */
-    private fun matchesTarget(root: AccessibilityNodeInfo?): Boolean {
-        val packageName = targetPackage ?: return false
-        if (NodeFinder.findByExactLabel(root, setOf(packageName)) != null) return true
-        val label = targetLabel?.takeIf { it.isNotBlank() } ?: return false
-        return labelOwners[label] == setOf(packageName) &&
-            NodeFinder.findByExactLabel(root, setOf(label)) != null
+    internal data class AppInfoSnapshot(
+        val trustedRoot: Boolean,
+        val matchesTarget: Boolean,
+        val forceStop: AccessibilityNodeInfo?,
+        val storage: AccessibilityNodeInfo?,
+        val hasClearCacheControl: Boolean,
+    ) {
+        val hasAppInfoControls: Boolean
+            get() = (forceStop != null || storage?.let(NodeFinder::clickable) != null) &&
+                !hasClearCacheControl
+    }
+
+    /**
+     * Collect every app-info signal in one hierarchy walk.
+     *
+     * Package text, or a unique installed-app label, must identify the requested app.
+     * Resource-id matches keep priority over label matches, as before.
+     */
+    internal fun scanAppInfo(root: AccessibilityNodeInfo?): AppInfoSnapshot {
+        val trusted = isSettingsRoot(root)
+        if (!trusted || root == null) {
+            return AppInfoSnapshot(false, false, null, null, false)
+        }
+        val packageName = targetPackage
+        val label = targetLabel?.takeIf { it.isNotBlank() }
+        val labelIsUnique = packageName != null && label != null &&
+            labelOwners[label] == setOf(packageName)
+        var identity = false
+        var forceStopById: AccessibilityNodeInfo? = null
+        var forceStopByLabel: AccessibilityNodeInfo? = null
+        var storageById: AccessibilityNodeInfo? = null
+        var storageByLabel: AccessibilityNodeInfo? = null
+        var hasClearCacheControl = false
+
+        for (node in NodeFinder.walk(root)) {
+            if (!node.isVisibleToUser) continue
+            val id = node.viewIdResourceName?.substringAfterLast('/')
+            val text = node.text?.toString()?.trim().orEmpty()
+            val description = node.contentDescription?.toString()?.trim().orEmpty()
+            val nodeLabel = text.ifEmpty { description }
+
+            if (!identity && packageName != null &&
+                (nodeLabel == packageName || (labelIsUnique && nodeLabel == label))
+            ) {
+                identity = true
+            }
+            if (forceStopById == null && id in resolver.forceStopResourceSuffixes) {
+                forceStopById = node
+            } else if (forceStopByLabel == null && nodeLabel in resolver.forceStopLabels) {
+                forceStopByLabel = node
+            }
+            if (storageById == null && id in resolver.storageResourceSuffixes) {
+                storageById = node
+            } else if (storageByLabel == null && nodeLabel in resolver.storageLabels) {
+                storageByLabel = node
+            }
+            if (!hasClearCacheControl &&
+                (id in resolver.clearCacheResourceSuffixes || nodeLabel in resolver.clearCacheLabels)
+            ) {
+                hasClearCacheControl = true
+            }
+        }
+        return AppInfoSnapshot(
+            trustedRoot = true,
+            matchesTarget = identity,
+            forceStop = if (identity) forceStopById ?: forceStopByLabel else null,
+            storage = if (identity) storageById ?: storageByLabel else null,
+            hasClearCacheControl = hasClearCacheControl,
+        )
     }
 
     fun isTargetAppInfo(root: AccessibilityNodeInfo?): Boolean =
-        isSettingsRoot(root) && matchesTarget(root)
+        scanAppInfo(root).matchesTarget
 
     fun isPackageStopped(packageName: String): Boolean {
         @Suppress("DEPRECATION")
@@ -92,9 +156,7 @@ class SettingsNavigator(
     }
 
     fun findStorage(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
-        if (!isTargetAppInfo(root)) null else
-            NodeFinder.findByResourceSuffix(root, resolver.storageResourceSuffixes)
-                ?: NodeFinder.findByExactLabel(root, resolver.storageLabels)
+        scanAppInfo(root).storage
 
     /**
      * Android 15/16 AOSP exposes a dedicated exported storage activity. It is not a public SDK
@@ -135,9 +197,7 @@ class SettingsNavigator(
     }
 
     fun findForceStop(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
-        if (!isTargetAppInfo(root)) null else
-            NodeFinder.findByResourceSuffix(root, resolver.forceStopResourceSuffixes)
-                ?: NodeFinder.findByExactLabel(root, resolver.forceStopLabels)
+        scanAppInfo(root).forceStop
 
     suspend fun returnToAppInfo(): Boolean {
         markNavigation()
