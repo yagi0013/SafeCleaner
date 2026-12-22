@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import jp.yagi.safecleaner.accessibility.AccessibilityStatus
 import jp.yagi.safecleaner.model.CleanerStatus
 import jp.yagi.safecleaner.ui.ExclusionScreen
 import jp.yagi.safecleaner.ui.MainScreen
@@ -89,6 +90,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AccessibilityStatus.repairIfPermitted(this)
         (application as SafeCleanerApp).cleanerController.refreshAccessibilityState()
     }
 
